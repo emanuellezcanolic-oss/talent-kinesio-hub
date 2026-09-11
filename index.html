@@ -60,6 +60,9 @@
         .score-item .label { font-size: 11px; color: #666; }
         .score-item .value { font-size: 20px; font-weight: bold; color: #667eea; }
         .question-suggestion { background: #e3f2fd; padding: 12px; border-radius: 10px; margin-bottom: 10px; border-left: 3px solid #667eea; }
+        .load-sub { font-size: 13px; opacity: 0.85; margin-top: 8px; }
+        .load-espera { display: none; margin-top: 16px; background: rgba(245,158,11,0.15); border: 1px solid rgba(245,158,11,0.5); color: #fde68a; border-radius: 12px; padding: 12px 18px; font-size: 13px; text-align: center; max-width: 420px; line-height: 1.5; }
+        .load-espera b { font-size: 20px; color: #fff; display: block; margin-top: 4px; }
         .loading-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); display: none; justify-content: center; align-items: center; z-index: 2000; flex-direction: column; color: white; }
         .spinner { width: 50px; height: 50px; border: 4px solid #f3f3f3; border-top: 4px solid #667eea; border-radius: 50%; animation: spin 1s linear infinite; margin-bottom: 20px; }
         @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
@@ -248,7 +251,12 @@
     </script>
 </head>
 <body>
-    <div id="loadingOverlay" class="loading-overlay"><div class="spinner"></div><div>🤖 Procesando CV con IA...</div></div>
+    <div id="loadingOverlay" class="loading-overlay">
+        <div class="spinner"></div>
+        <div id="loadingTexto">🤖 Procesando CV con IA...</div>
+        <div id="loadingProgreso" class="load-sub"></div>
+        <div id="loadingEspera" class="load-espera"></div>
+    </div>
     <div class="sidebar">
         <div class="logo"><div class="logo-icon">🏥</div><div class="logo-text"><h2>Talent Kinesio Hub</h2><p>Gestión de Talento Pro</p></div></div>
         <div class="nav-item active" onclick="showSection('dashboard')">📊 Dashboard</div>
@@ -285,9 +293,10 @@
         <div id="uploadSection" class="section" style="display: none;">
             <h2 class="section-title">📤 Cargar Nuevo Candidato</h2>
             <div class="upload-area" id="dropZone" onclick="document.getElementById('fileInput').click()">
-                <div style="font-size: 48px;">📄</div><p>Arrastra un PDF o una imagen (JPG/PNG), o haz clic para seleccionar</p>
+                <div style="font-size: 48px;">📄</div><p>Arrastrá uno o varios CVs (PDF, JPG o PNG), o hacé clic para elegirlos</p>
+                <p style="font-size:12px;color:#9ca3af;margin-top:6px;">Podés soltar varios de una: se cargan solos, de a uno, y si la IA se frena por límite la página espera y sigue.</p>
             </div>
-            <input type="file" id="fileInput" accept=".pdf,.txt,image/*" style="display:none;" onchange="handleFileUpload(this.files[0])">
+            <input type="file" id="fileInput" accept=".pdf,.txt,image/*" multiple style="display:none;" onchange="encolarArchivos(this.files); this.value='';">
             <textarea id="cvTextInput" rows="6" placeholder="O pega el texto del CV aquí..." style="width:100%; margin-top:15px; padding:12px; border:1px solid #ddd; border-radius:12px;"></textarea>
             <select id="profileTypeSelect" style="width:100%; margin-top:15px; padding:12px; border:1px solid #ddd; border-radius:12px;">
                 <option value="">Seleccionar tipo de búsqueda</option><option value="Kinesiólogo">Kinesiólogo</option><option value="Entrenador">Entrenador</option><option value="Nutricionista">Nutricionista</option><option value="Recepcionista">Recepcionista</option><option value="Otro">Otro</option>
@@ -475,7 +484,7 @@
                         if (esLimiteDeUso(data, data.__status)) {
                             // Groq frena cuando se le mandan muchos CVs seguidos.
                             // Se espera lo que pide y se reintenta solo, hasta 2 veces.
-                            if (esperas < 2) {
+                            if (esperas < 4) {
                                 esperas++;
                                 var seg = segundosDeEspera(data);
                                 if (opciones.onEspera) opciones.onEspera(seg);
@@ -1520,13 +1529,27 @@
             return m?m[0]:'No especificada';
         }
 
+        // Botón "Analizar CV con IA": usa el texto pegado a mano
         async function analyzeCVWithGroq() {
             const cvText = document.getElementById('cvTextInput').value.trim();
             if (!cvText) { alert('Pega el texto del CV'); return; }
             if (!requireGroqKey()) return;
-            document.getElementById('loadingOverlay').style.display = 'flex';
+            mostrarOverlay(true);
+            textoOverlay('🤖 Procesando CV con IA...', '');
             try {
-                const contenido = await groqChat({ messages:[{role:'system',content:'Eres experto en RRHH de un centro de kinesiología y entrenamiento. Analiza el CV y responde SOLO con JSON válido: {"nombre":"","especialidad":"","titulo_original":"","experiencia_anos":0,"tecnologias":[],"hard_skills":[],"soft_skills":[],"score_fit":70,"recomendacion":"Considerar","score_tecnico":40,"score_experiencia":30,"score_soft":15,"score_herramientas":15}. REGLA OBLIGATORIA para "especialidad": elegí EXACTAMENTE una de estas 5 categorías según la profesión PRINCIPAL del candidato, aunque mencione varias: "Kinesiólogo" (kinesiólogos, fisioterapeutas, fisiatras, lic. en kinesiología y fisiatría), "Entrenador" (entrenadores, personal trainers, profesores de educación física, instructores de musculación/spinning/funcional/natación, preparadores físicos, coaches deportivos), "Nutricionista" (nutricionistas, dietistas), "Recepcionista" (recepcionistas, administrativos, atención al cliente), "Otro" (cualquier otra profesión). En "titulo_original" copiá el título o profesión textual tal como figura en el CV.'},{role:'user',content:cvText.substring(0,3000)}], temperature:0.3 });
+                await analizarTextoDeCV(cvText, pendingUploadFile);
+                document.getElementById('cvTextInput').value = '';
+                pendingUploadFile = null;
+                showSection('candidates');
+            } catch(e) { console.error(e); alert('Error: '+e.message); }
+            finally { mostrarOverlay(false); }
+        }
+
+        // Analiza el texto de un CV y lo guarda como candidato.
+        // `archivo` es opcional: si viene, se guarda además como documento.
+        async function analizarTextoDeCV(cvText, archivo) {
+            {
+                const contenido = await groqChat({ onEspera: mostrarEspera, messages:[{role:'system',content:'Eres experto en RRHH de un centro de kinesiología y entrenamiento. Analiza el CV y responde SOLO con JSON válido: {"nombre":"","especialidad":"","titulo_original":"","experiencia_anos":0,"tecnologias":[],"hard_skills":[],"soft_skills":[],"score_fit":70,"recomendacion":"Considerar","score_tecnico":40,"score_experiencia":30,"score_soft":15,"score_herramientas":15}. REGLA OBLIGATORIA para "especialidad": elegí EXACTAMENTE una de estas 5 categorías según la profesión PRINCIPAL del candidato, aunque mencione varias: "Kinesiólogo" (kinesiólogos, fisioterapeutas, fisiatras, lic. en kinesiología y fisiatría), "Entrenador" (entrenadores, personal trainers, profesores de educación física, instructores de musculación/spinning/funcional/natación, preparadores físicos, coaches deportivos), "Nutricionista" (nutricionistas, dietistas), "Recepcionista" (recepcionistas, administrativos, atención al cliente), "Otro" (cualquier otra profesión). En "titulo_original" copiá el título o profesión textual tal como figura en el CV.'},{role:'user',content:cvText.substring(0,3000)}], temperature:0.3 });
                 const parsed = limpiarRespuestaAI(contenido);
                 const candidate = {
                     id:Date.now(), name:parsed.nombre||'Candidato', specialty:normalizarEspecialidad(parsed.especialidad),
@@ -1542,16 +1565,12 @@
                 };
                 candidates.unshift(candidate);
                 saveData();
-                document.getElementById('cvTextInput').value = '';
-                // Auto-convert the original file to document pages if it was uploaded
-                if (pendingUploadFile) {
-                    var fileToConvert = pendingUploadFile;
-                    pendingUploadFile = null;
-                    var targetCandidateId = candidate.id; // capture ID now, never use currentEditCandidateId
-                    alert('✅ Candidato agregado: '+candidate.name+'\n📍 '+candidate.location+'\nScore: '+candidate.score+'%\n\n🖼️ El documento se guardará automáticamente.');
-                    convertFileToPages(fileToConvert, function(pages) {
+
+                // Si vino de un archivo, se guarda también el documento original
+                if (archivo && (archivo.type === 'application/pdf' || archivo.type.indexOf('image/') === 0)) {
+                    var targetCandidateId = candidate.id;
+                    convertFileToPages(archivo, function(pages) {
                         if (pages && pages.length > 0) {
-                            // Find the candidate by its own ID, not by currentEditCandidateId
                             var targetCand = candidates.find(function(x){ return x.id === targetCandidateId; });
                             if (targetCand) {
                                 targetCand.cvPages = pages;
@@ -1562,12 +1581,90 @@
                             }
                         }
                     });
-                } else {
-                    alert('✅ Candidato agregado: '+candidate.name+'\n📍 '+candidate.location+'\nScore: '+candidate.score+'%');
                 }
-                showSection('candidates');
-            } catch(e) { console.error(e); alert('Error: '+e.message); }
-            finally { document.getElementById('loadingOverlay').style.display='none'; }
+                return candidate;
+            }
+        }
+
+        // ── COLA DE CVs ──
+        // Se pueden soltar varios archivos juntos: se procesan de a uno y, si Groq
+        // frena por límite, la cola espera sola el tiempo que haga falta y sigue.
+        var colaCV = [];
+        var colaEnCurso = false;
+        var colaTotal = 0;
+        var colaHechos = 0;
+        var temporizadorEspera = null;
+
+        function mostrarOverlay(visible) {
+            document.getElementById('loadingOverlay').style.display = visible ? 'flex' : 'none';
+            if (!visible) ocultarEspera();
+        }
+
+        function textoOverlay(t, sub) {
+            var el = document.getElementById('loadingTexto');
+            var s2 = document.getElementById('loadingProgreso');
+            if (el) el.innerText = t;
+            if (s2) s2.innerText = sub || '';
+        }
+
+        function ocultarEspera() {
+            if (temporizadorEspera) { clearInterval(temporizadorEspera); temporizadorEspera = null; }
+            var e = document.getElementById('loadingEspera');
+            if (e) e.style.display = 'none';
+        }
+
+        // Cartel con cuenta regresiva mientras se espera a que Groq destrabe
+        function mostrarEspera(segundos) {
+            var e = document.getElementById('loadingEspera');
+            if (!e) return;
+            ocultarEspera();
+            var quedan = segundos;
+            function pintar() {
+                var m = Math.floor(quedan / 60), sg = quedan % 60;
+                e.innerHTML = '⏳ Groq frenó un momento porque llegamos al límite del plan gratuito.<br>Sigo solo, no cierres la página.<b>' + m + ':' + (sg < 10 ? '0' : '') + sg + '</b>';
+                if (quedan <= 0) { ocultarEspera(); return; }
+                quedan--;
+            }
+            e.style.display = 'block';
+            pintar();
+            temporizadorEspera = setInterval(pintar, 1000);
+        }
+
+        function encolarArchivos(archivos) {
+            if (!archivos || !archivos.length) return;
+            for (var i = 0; i < archivos.length; i++) colaCV.push(archivos[i]);
+            colaTotal += archivos.length;
+            if (!colaEnCurso) procesarCola();
+        }
+
+        function procesarCola() {
+            if (!colaCV.length) {
+                colaEnCurso = false;
+                mostrarOverlay(false);
+                var hechos = colaHechos;
+                colaHechos = 0; colaTotal = 0;
+                if (hechos > 0) {
+                    alert('✅ Listo: ' + hechos + (hechos === 1 ? ' CV cargado.' : ' CVs cargados.'));
+                    showSection('candidates');
+                }
+                return;
+            }
+            colaEnCurso = true;
+            var archivo = colaCV.shift();
+            mostrarOverlay(true);
+            textoOverlay('🤖 Procesando CV con IA...', colaTotal > 1 ? 'CV ' + (colaHechos + 1) + ' de ' + colaTotal + ' · ' + archivo.name : archivo.name);
+
+            leerTextoDelArchivo(archivo)
+                .then(function(texto) {
+                    if (!texto || !texto.trim()) throw new Error('No se pudo leer texto del archivo');
+                    return analizarTextoDeCV(texto, archivo);
+                })
+                .then(function() { colaHechos++; })
+                .catch(function(e) {
+                    console.error(e);
+                    alert('No se pudo cargar "' + archivo.name + '": ' + e.message + '\n\nSigo con los que quedan.');
+                })
+                .then(function() { ocultarEspera(); procesarCola(); });
         }
 
         var pendingUploadFile = null; // stores the file to convert after analysis
@@ -1620,7 +1717,12 @@
                 .then(function(data) {
                     if (esErrorDeApiKey(data)) throw new Error('La API Key no es válida o fue revocada. Actualizala desde el botón "🔑 API Key" del menú.');
                     if (esLimiteDeUso(data, data.__status)) {
-                        if (esperas < 2) { esperas++; return new Promise(function(res){ setTimeout(res, segundosDeEspera(data) * 1000); }).then(llamar); }
+                        if (esperas < 4) {
+                            esperas++;
+                            var seg = segundosDeEspera(data);
+                            if (typeof mostrarEspera === 'function') mostrarEspera(seg);
+                            return new Promise(function(res){ setTimeout(res, seg * 1000); }).then(llamar);
+                        }
                         throw new Error('Groq frenó la cuenta por mandar muchos CVs seguidos (es el límite del plan gratuito).\n\nEsperá un minuto y probá de nuevo.');
                     }
                     if (data.error) {
@@ -1635,11 +1737,12 @@
             });
         }
 
-        async function handleFileUpload(file) {
-            if (!file) return;
-            if (file.type.startsWith('image/') && !requireGroqKey()) return;
-            document.getElementById('loadingOverlay').style.display = 'flex';
-            try {
+        // Saca el texto de un PDF, una imagen o un .txt. No toca la pantalla:
+        // así sirve tanto para la carga de a uno como para la cola.
+        async function leerTextoDelArchivo(file) {
+            if (!file) return '';
+            if (file.type.startsWith('image/') && !requireGroqKey()) throw new Error('Falta la API Key para leer imágenes');
+            {
                 let text = '';
                 if (file.type === 'application/pdf') {
                     const ab = await file.arrayBuffer();
@@ -1659,14 +1762,14 @@
                     const dataURL = await archivoImagenADataURL(file, 1400);
                     text = await extraerTextoDeImagen(dataURL);
                 } else text = await file.text();
-                document.getElementById('cvTextInput').value = text;
-                // Save file reference so we can auto-convert it after analysis
-                if (file.type === 'application/pdf' || file.type.startsWith('image/')) {
-                    pendingUploadFile = file;
-                }
-                alert('✅ Archivo cargado. Hacé clic en "Analizar CV con IA"');
-            } catch(e) { alert('Error: '+e.message); }
-            finally { document.getElementById('loadingOverlay').style.display='none'; }
+                return text;
+            }
+        }
+
+        // Carga de a un archivo desde el botón: lo mete en la cola como cualquier otro
+        function handleFileUpload(file) {
+            if (!file) return;
+            encolarArchivos([file]);
         }
 
         function exportToExcel() {
@@ -1715,7 +1818,7 @@
         document.getElementById('statusFilter').addEventListener('change',()=>renderCandidates());
         document.getElementById('sedeFilter').addEventListener('change',()=>renderCandidates());
         const dz=document.getElementById('dropZone');
-        if(dz){dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('drag-over');});dz.addEventListener('dragleave',()=>dz.classList.remove('drag-over'));dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('drag-over');handleFileUpload(e.dataTransfer.files[0]);});}
+        if(dz){dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('drag-over');});dz.addEventListener('dragleave',()=>dz.classList.remove('drag-over'));dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('drag-over');encolarArchivos(e.dataTransfer.files);});}
         loadData();
     </script>
 </body>
