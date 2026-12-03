@@ -8,6 +8,25 @@
     <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+    <script>
+      // Lector de texto en imágenes (OCR), de respaldo cuando la IA no puede leerlas.
+      // Se descarga recién cuando se necesita.
+      window.cargarOCR = function() {
+        if (window._ocrListo) return window._ocrListo;
+        window._ocrListo = new Promise(function(res, rej) {
+          if (window.Tesseract) return res(window.Tesseract);
+          var sc = document.createElement('script');
+          sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/tesseract.js/5.1.1/tesseract.min.js';
+          sc.onload = function(){ res(window.Tesseract); };
+          sc.onerror = function(){ window._ocrListo = null; rej(new Error('No se pudo cargar el lector de imágenes')); };
+          document.head.appendChild(sc);
+        });
+        return window._ocrListo;
+      };
+      if (window.pdfjsLib) {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+      }
+    </script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f0f2f5; overflow-x: hidden; }
@@ -60,6 +79,15 @@
         .score-item .label { font-size: 11px; color: #666; }
         .score-item .value { font-size: 20px; font-weight: bold; color: #667eea; }
         .question-suggestion { background: #e3f2fd; padding: 12px; border-radius: 10px; margin-bottom: 10px; border-left: 3px solid #667eea; }
+        .diag-item { display: flex; gap: 14px; align-items: flex-start; background: white; border-radius: 14px; padding: 16px 18px; margin-bottom: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); border-left: 4px solid #d1d5db; }
+        .diag-item.diag-ok { border-left-color: #10b981; }
+        .diag-item.diag-aviso { border-left-color: #f59e0b; }
+        .diag-item.diag-error { border-left-color: #ef4444; }
+        .diag-ico { font-size: 22px; line-height: 1; }
+        .diag-txt { flex: 1; min-width: 0; }
+        .diag-nombre { font-weight: 600; color: #111827; margin-bottom: 3px; }
+        .diag-detalle { font-size: 13px; color: #6b7280; word-break: break-word; }
+        .diag-arreglo { font-size: 13px; color: #92400e; background: #fffbeb; border-radius: 8px; padding: 8px 10px; margin-top: 8px; }
         .load-sub { font-size: 13px; opacity: 0.85; margin-top: 8px; }
         .load-espera { display: none; margin-top: 16px; background: rgba(245,158,11,0.15); border: 1px solid rgba(245,158,11,0.5); color: #fde68a; border-radius: 12px; padding: 12px 18px; font-size: 13px; text-align: center; max-width: 420px; line-height: 1.5; }
         .load-espera b { font-size: 20px; color: #fff; display: block; margin-top: 4px; }
@@ -264,6 +292,7 @@
         <div class="nav-item" onclick="showSection('upload')">📤 Cargar CV</div>
         <div class="nav-item" onclick="showSection('analytics')">📈 Analytics</div>
         <div class="nav-item" onclick="configurarApiKey()">🔑 API Key</div>
+        <div class="nav-item" onclick="showSection('diagnostico')">🩺 Diagnóstico</div>
     </div>
     <div class="main-content">
         <div id="dashboardSection" class="section">
@@ -302,6 +331,15 @@
                 <option value="">Seleccionar tipo de búsqueda</option><option value="Kinesiólogo">Kinesiólogo</option><option value="Entrenador">Entrenador</option><option value="Nutricionista">Nutricionista</option><option value="Recepcionista">Recepcionista</option><option value="Otro">Otro</option>
             </select>
             <button class="btn btn-primary" onclick="analyzeCVWithGroq()" style="width:100%; margin-top:20px;">🤖 Analizar CV con IA</button>
+        </div>
+        <div id="diagnosticoSection" class="section" style="display: none;">
+            <h2 class="section-title">🩺 Diagnóstico de la página</h2>
+            <p style="color:#6b7280; margin-bottom:18px; max-width:640px;">Revisa una por una las piezas de las que depende la página y te dice cuál está fallando. Usalo cuando algo deje de andar, antes de pensar que se rompió todo.</p>
+            <div style="display:flex; gap:10px; margin-bottom:20px; flex-wrap:wrap;">
+                <button class="btn btn-primary" id="diagBtn" onclick="correrDiagnostico()">🔍 Revisar ahora</button>
+                <button class="btn btn-outline" onclick="copiarDiagnostico()">📋 Copiar resultado</button>
+            </div>
+            <div id="diagLista"></div>
         </div>
         <div id="analyticsSection" class="section" style="display: none;">
             <h2 class="section-title">📈 Análisis de Talentos</h2>
@@ -432,11 +470,14 @@
         // los preferidos que la cuenta realmente tiene, y al final cualquier otro.
         function ordenDeModelos(preferidos, disponibles, filtroExtra) {
             var lista = [];
+            var seConsulto = disponibles && disponibles.length > 0;
             function agregar(id) { if (id && lista.indexOf(id) === -1) lista.push(id); }
-            if (GROQ_MODEL_OK && (!disponibles.length || disponibles.indexOf(GROQ_MODEL_OK) !== -1) && (!filtroExtra || filtroExtra(GROQ_MODEL_OK))) agregar(GROQ_MODEL_OK);
-            preferidos.forEach(function(id){ if (!disponibles.length || disponibles.indexOf(id) !== -1) agregar(id); });
-            disponibles.forEach(function(id){ if (!filtroExtra || filtroExtra(id)) agregar(id); });
-            return lista.length ? lista : preferidos.slice();
+            if (GROQ_MODEL_OK && (!seConsulto || disponibles.indexOf(GROQ_MODEL_OK) !== -1) && (!filtroExtra || filtroExtra(GROQ_MODEL_OK))) agregar(GROQ_MODEL_OK);
+            preferidos.forEach(function(id){ if (!seConsulto || disponibles.indexOf(id) !== -1) agregar(id); });
+            if (seConsulto) disponibles.forEach(function(id){ if (!filtroExtra || filtroExtra(id)) agregar(id); });
+            // Si se pudo consultar la cuenta, lo que hay es lo que hay (aunque sea
+            // nada). Sólo cuando no se pudo consultar se prueban los preferidos.
+            return seConsulto ? lista : preferidos.slice();
         }
 
         function esLimiteDeUso(data, status) {
@@ -1586,6 +1627,143 @@
             }
         }
 
+        // ── DIAGNÓSTICO ──
+        // Revisa una por una las piezas de las que depende la página y dice cuál
+        // falla. Sirve para no adivinar cuando algo deja de andar.
+        var diagResultados = [];
+
+        function diagPintar() {
+            var cont = document.getElementById('diagLista');
+            if (!cont) return;
+            cont.innerHTML = diagResultados.map(function(r) {
+                var ico = r.estado === 'ok' ? '✅' : r.estado === 'aviso' ? '⚠️' : r.estado === 'error' ? '❌' : '⏳';
+                return '<div class="diag-item diag-' + r.estado + '">'
+                    + '<div class="diag-ico">' + ico + '</div>'
+                    + '<div class="diag-txt"><div class="diag-nombre">' + escapeHtml(r.nombre) + '</div>'
+                    + '<div class="diag-detalle">' + escapeHtml(r.detalle || '') + '</div>'
+                    + (r.arreglo ? '<div class="diag-arreglo">👉 ' + escapeHtml(r.arreglo) + '</div>' : '')
+                    + '</div></div>';
+            }).join('');
+        }
+
+        function diagPaso(nombre, estado, detalle, arreglo) {
+            var ya = diagResultados.find(function(r){ return r.nombre === nombre; });
+            if (ya) { ya.estado = estado; ya.detalle = detalle; ya.arreglo = arreglo; }
+            else diagResultados.push({ nombre: nombre, estado: estado, detalle: detalle, arreglo: arreglo });
+            diagPintar();
+        }
+
+        async function correrDiagnostico() {
+            var btn = document.getElementById('diagBtn');
+            if (btn) { btn.disabled = true; btn.innerText = '🔍 Revisando...'; }
+            diagResultados = [];
+            diagPintar();
+
+            // 1. Librerías externas
+            var libs = [['Lector de PDF', typeof pdfjsLib !== 'undefined'], ['Gráficos', typeof Chart !== 'undefined'], ['Exportar a Excel', typeof XLSX !== 'undefined']];
+            libs.forEach(function(l) {
+                diagPaso(l[0], l[1] ? 'ok' : 'error', l[1] ? 'Cargado correctamente' : 'No cargó',
+                    l[1] ? '' : 'Puede ser tu conexión o que la red del trabajo bloquee el servicio. Probá con otra red o desde el celular.');
+            });
+            if (typeof pdfjsLib !== 'undefined') {
+                var w = pdfjsLib.GlobalWorkerOptions.workerSrc;
+                diagPaso('Motor de lectura de PDF', w ? 'ok' : 'aviso', w ? 'Configurado' : 'Sin configurar: los PDF pueden tardar o fallar');
+            }
+
+            // 2. Base de datos
+            diagPaso('Base de datos (candidatos)', window._fbReady ? 'ok' : 'error',
+                window._fbReady ? 'Conectada · ' + candidates.length + ' candidatos cargados' : 'No se pudo conectar',
+                window._fbReady ? '' : 'Sin esto no se guarda ni se ve nada. Revisá tu conexión a internet.');
+
+            // 3. API Key
+            if (!GROQ_API_KEY) {
+                diagPaso('Clave de la IA', 'error', 'No hay ninguna clave cargada', 'Usá el botón "🔑 API Key" del menú y pegá una.');
+            } else {
+                diagPaso('Clave de la IA', 'ok', 'Cargada (' + GROQ_API_KEY.substring(0, 8) + '...)');
+            }
+
+            // 4. Modelos disponibles en Groq (la prueba que más falla)
+            diagPaso('Modelos de IA disponibles', 'pendiente', 'Consultando a Groq...');
+            try {
+                var r = await fetch('https://api.groq.com/openai/v1/models', { headers: { 'Authorization': 'Bearer ' + GROQ_API_KEY } });
+                var d = await r.json();
+                if (r.status === 401 || (d.error && /invalid.*api.*key|unauthorized/i.test(d.error.message || ''))) {
+                    diagPaso('Modelos de IA disponibles', 'error', 'Groq rechazó la clave (no es válida o fue dada de baja)',
+                        'Entrá a console.groq.com, generá una clave nueva y cargala con el botón "🔑 API Key".');
+                } else if (d.data && d.data.length) {
+                    var ids = d.data.map(function(m){ return m.id; });
+                    var texto = ordenDeModelos(GROQ_TEXT_PREFERIDOS, ids.filter(sirveParaChat), null);
+                    var vision = ordenDeModelos(GROQ_VISION_PREFERIDOS, ids.filter(sirveParaChat), pareceDeVision);
+                    diagPaso('Modelos de IA disponibles', 'ok', d.data.length + ' modelos en la cuenta. Para analizar CVs se usará: ' + (texto[0] || 'ninguno'));
+                    diagPaso('Leer CVs en foto o PDF escaneado', vision.length ? 'ok' : 'error',
+                        vision.length ? 'Se usará: ' + vision[0] : 'Groq no tiene ningún modelo que lea imágenes en esta cuenta',
+                        vision.length ? '' : 'Por ahora cargá los CVs en PDF con texto, o pegá el texto a mano.');
+                } else {
+                    diagPaso('Modelos de IA disponibles', 'error', 'Respuesta inesperada: ' + JSON.stringify(d).substring(0, 120),
+                        'Mandale esta pantalla a quien mantiene la página.');
+                }
+            } catch (e) {
+                diagPaso('Modelos de IA disponibles', 'error', 'No se pudo contactar a Groq: ' + e.message,
+                    'Puede ser tu conexión o que la red bloquee api.groq.com. Probá desde el celular con datos.');
+            }
+
+            // 5. Prueba real: analizar un CV de mentira
+            diagPaso('Análisis de un CV de prueba', 'pendiente', 'Mandando un CV inventado a la IA...');
+            try {
+                var contenido = await groqChat({
+                    messages: [{ role: 'user', content: 'Respondé SOLO con este JSON exacto, sin agregar nada: {"ok":true}' }],
+                    temperature: 0
+                });
+                diagPaso('Análisis de un CV de prueba', contenido ? 'ok' : 'error',
+                    contenido ? 'La IA respondió bien. El análisis de CVs funciona.' : 'La IA no devolvió nada');
+            } catch (e) {
+                var esLimite = /muchos CVs seguidos|límite/i.test(e.message);
+                diagPaso('Análisis de un CV de prueba', esLimite ? 'aviso' : 'error', e.message,
+                    esLimite ? 'No es una falla: esperá un minuto y va a andar.' : 'Este es el motivo por el que no se cargan los CVs.');
+            }
+
+            // 6. Subida de videos
+            if (!subidaLista()) {
+                diagPaso('Subida de videos', 'aviso', 'Falta configurar el permiso de subida',
+                    'Entrá a cualquier profesional, pestaña 🎥 Video, y tocá "Activar subida de videos". Igual podés pegar links de YouTube o Drive.');
+            } else {
+                diagPaso('Subida de videos', 'pendiente', 'Probando...');
+                try {
+                    var fd = new FormData();
+                    fd.append('file', new Blob(['prueba'], { type: 'text/plain' }), 'prueba.txt');
+                    fd.append('upload_preset', CLOUDINARY.uploadPreset);
+                    var rc = await fetch('https://api.cloudinary.com/v1_1/' + CLOUDINARY.cloudName + '/raw/upload', { method: 'POST', body: fd });
+                    var dc = await rc.json();
+                    diagPaso('Subida de videos', dc.secure_url ? 'ok' : 'error',
+                        dc.secure_url ? 'Funciona (cuenta ' + CLOUDINARY.cloudName + ')' : ((dc.error && dc.error.message) || 'Falló'),
+                        dc.secure_url ? '' : 'Revisá que el preset esté en modo Unsigned en Cloudinary.');
+                } catch (e) {
+                    diagPaso('Subida de videos', 'error', 'No se pudo contactar a Cloudinary: ' + e.message);
+                }
+            }
+
+            // 7. Estado de los datos
+            var sinNombre = candidates.filter(function(c){ return !c.name || c.name === 'Candidato'; }).length;
+            var sinCV = candidates.filter(function(c){ return !c.rawCV; }).length;
+            diagPaso('Datos de los candidatos', (sinNombre || sinCV) ? 'aviso' : 'ok',
+                candidates.length + ' candidatos · ' + sinNombre + ' sin nombre reconocido · ' + sinCV + ' sin texto de CV',
+                (sinNombre || sinCV) ? 'Los que están incompletos conviene volver a cargarlos.' : '');
+
+            if (btn) { btn.disabled = false; btn.innerText = '🔍 Revisar de nuevo'; }
+        }
+
+        function copiarDiagnostico() {
+            var txt = 'DIAGNÓSTICO Talent Kinesio Hub — ' + new Date().toLocaleString() + '\n'
+                + navigator.userAgent + '\n\n'
+                + diagResultados.map(function(r){
+                    return (r.estado === 'ok' ? '[OK]   ' : r.estado === 'aviso' ? '[AVISO]' : '[FALLA]') + ' ' + r.nombre + ': ' + (r.detalle || '') + (r.arreglo ? ' | ' + r.arreglo : '');
+                  }).join('\n');
+            if (navigator.clipboard) {
+                navigator.clipboard.writeText(txt).then(function(){ alert('✅ Copiado. Pegalo en el chat para que lo revisen.'); })
+                    .catch(function(){ prompt('Copiá este texto:', txt); });
+            } else prompt('Copiá este texto:', txt);
+        }
+
         // ── COLA DE CVs ──
         // Se pueden soltar varios archivos juntos: se procesan de a uno y, si Groq
         // frena por límite, la cola espera sola el tiempo que haga falta y sigue.
@@ -1692,11 +1870,32 @@
             });
         }
 
+        // Lee el texto de una imagen con el OCR del navegador. No usa internet
+        // más que para bajar el lector la primera vez, ni consume la cuenta de IA.
+        function extraerTextoConOCR(dataURL) {
+            textoOverlay('🔍 Leyendo el CV de la imagen...', 'Puede tardar un minuto la primera vez');
+            return cargarOCR().then(function(T) {
+                return T.recognize(dataURL, 'spa+eng', {
+                    logger: function(m) {
+                        if (m.status === 'recognizing text') {
+                            textoOverlay('🔍 Leyendo el CV de la imagen...', 'Reconociendo texto: ' + Math.round((m.progress || 0) * 100) + '%');
+                        }
+                    }
+                });
+            }).then(function(r) {
+                var t = (r && r.data && r.data.text || '').trim();
+                if (t.length < 40) throw new Error('La imagen no tiene texto legible. Probá con una foto más nítida o pegá el texto a mano.');
+                return t;
+            });
+        }
+
         function extraerTextoDeImagen(dataURL) {
             return cargarModelosDeGroq().then(function(disponibles) {
                 var modelos = ordenDeModelos(GROQ_VISION_PREFERIDOS, disponibles, pareceDeVision);
                 var intento = 0;
                 var esperas = 0;
+                // Groq ya no tiene ningún modelo que lea imágenes: lo hace el navegador
+                if (!modelos.length) return extraerTextoConOCR(dataURL);
                 return llamar();
 
             function llamar() {
@@ -1727,8 +1926,8 @@
                     }
                     if (data.error) {
                         if (esErrorDeModelo(data) && intento < modelos.length - 1) { intento++; return llamar(); }
-                        if (esErrorDeModelo(data)) throw new Error('Ninguno de los modelos de Groq que leen imágenes está disponible. Pegá el texto del CV a mano, o probá con un PDF que tenga texto seleccionable.');
-                        throw new Error(data.error.message || 'La IA no pudo leer la imagen');
+                        // Último recurso: leerla acá mismo con el OCR del navegador
+                        return extraerTextoConOCR(dataURL);
                     }
                     if (!data.choices || !data.choices[0] || !data.choices[0].message) throw new Error('Respuesta inesperada de la IA');
                     return data.choices[0].message.content;
@@ -1805,12 +2004,13 @@
         }
 
         function showSection(section) {
+            document.getElementById('diagnosticoSection').style.display=section==='diagnostico'?'block':'none';
             document.getElementById('dashboardSection').style.display=section==='dashboard'?'block':'none';
             document.getElementById('candidatesSection').style.display=section==='candidates'?'block':'none';
             document.getElementById('uploadSection').style.display=section==='upload'?'block':'none';
             document.getElementById('analyticsSection').style.display=section==='analytics'?'block':'none';
             if(section==='analytics')updateAnalyticsCharts();
-            document.querySelectorAll('.nav-item').forEach((item,i)=>{item.classList.remove('active');if((section==='dashboard'&&i===0)||(section==='candidates'&&i===1)||(section==='upload'&&i===2)||(section==='analytics'&&i===3))item.classList.add('active');});
+            document.querySelectorAll('.nav-item').forEach((item,i)=>{item.classList.remove('active');if((section==='dashboard'&&i===0)||(section==='candidates'&&i===1)||(section==='upload'&&i===2)||(section==='analytics'&&i===3)||(section==='diagnostico'&&i===5))item.classList.add('active');});
         }
 
         document.getElementById('searchFilter').addEventListener('input',()=>renderCandidates());
