@@ -6,7 +6,7 @@
     <title>Talent Kinesio Hub Pro - Sistema Avanzado de Gestión</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
     <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=DM+Sans:wght@300;400;500;600&display=swap">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
     <script>
       // Lector de texto en imágenes (OCR), de respaldo cuando la IA no puede leerlas.
@@ -103,7 +103,6 @@
         .analytics-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; margin-top: 20px; }
         .analytics-card { background: #f8f9fa; border-radius: 16px; padding: 20px; }
         /* CV VIEWER */
-        @import url('https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=DM+Sans:wght@300;400;500;600&display=swap');
         .cvv { font-family: 'DM Sans', sans-serif; background: #0e0e14; border-radius: 20px; overflow: hidden; }
         .cvv-loading { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:60px 20px; color:#888; font-size:13px; background:#f7f8fc; border-radius:0 0 20px 20px; }
         .cvv-spinner { width:32px; height:32px; border:3px solid #e5e7eb; border-top-color:#7c6bff; border-radius:50%; animation:cvvspin 0.8s linear infinite; }
@@ -422,6 +421,9 @@
             }
             localStorage.setItem('groqApiKey', nueva);
             GROQ_API_KEY = nueva;
+            GROQ_MODELOS_DISPONIBLES = null;  // la key nueva puede tener otros modelos
+            GROQ_MODEL_OK = '';
+            localStorage.removeItem('groqModeloOk');
             guardarKeyCompartida(nueva)
                 .then(function(){ alert('✅ API Key guardada para todos los usuarios de la página.'); })
                 .catch(function(){ alert('✅ Key guardada en este navegador, pero no se pudo guardar en la nube. Revisá tu conexión e intentá de nuevo.'); });
@@ -463,7 +465,7 @@
                     .filter(function(id){ return id && sirveParaChat(id); });
                 return GROQ_MODELOS_DISPONIBLES;
             })
-            .catch(function(){ GROQ_MODELOS_DISPONIBLES = []; return []; });
+            .catch(function(){ GROQ_MODELOS_DISPONIBLES = null; return []; });
         }
 
         // Arma el orden en que se van a probar: primero el que ya funcionó, después
@@ -1211,8 +1213,20 @@
         }
 
         function convertFileToPages(file, callback) {
-            if (!file) { callback([]); return; }
-            if (file.type === 'application/pdf') {
+            // El callback tiene que ejecutarse sí o sí una vez: si no, quien lo
+            // espera queda colgado y la página se congela con el spinner puesto.
+            var listo = false;
+            function terminar(pages) {
+                if (listo) return;
+                listo = true;
+                clearTimeout(reloj);
+                callback(pages || []);
+            }
+            var reloj = setTimeout(function(){ console.error('convertFileToPages tardó demasiado'); terminar([]); }, 60000);
+
+            if (!file) { terminar([]); return; }
+            var clase = tipoDeArchivo(file);
+            if (clase === 'pdf') {
                 file.arrayBuffer().then(function(ab) {
                     return pdfjsLib.getDocument({ data: ab }).promise;
                 }).then(function(pdf) {
@@ -1233,26 +1247,30 @@
                             });
                         })(i);
                     }
-                    return chain.then(function() { callback(pages); });
-                }).catch(function(e) { console.error('convert error', e); callback([]); });
-            } else if (file.type.startsWith('image/')) {
+                    return chain.then(function() { terminar(pages); });
+                }).catch(function(e) { console.error('convert error', e); terminar([]); });
+            } else if (clase === 'imagen') {
                 var reader = new FileReader();
                 reader.onload = function(ev) {
                     var img = new Image();
                     img.onload = function() {
-                        var canvas = document.createElement('canvas');
-                        var maxW = 1200;
-                        var ratio = Math.min(1, maxW / img.width);
-                        canvas.width = img.width * ratio;
-                        canvas.height = img.height * ratio;
-                        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-                        callback([canvas.toDataURL('image/jpeg', 0.75)]);
+                        try {
+                            var canvas = document.createElement('canvas');
+                            var maxW = 1200;
+                            var ratio = Math.min(1, maxW / img.width);
+                            canvas.width = img.width * ratio;
+                            canvas.height = img.height * ratio;
+                            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+                            terminar([canvas.toDataURL('image/jpeg', 0.75)]);
+                        } catch (e) { console.error('canvas error', e); terminar([]); }
                     };
+                    img.onerror = function(){ console.error('no se pudo abrir la imagen'); terminar([]); };
                     img.src = ev.target.result;
                 };
+                reader.onerror = function(){ console.error('no se pudo leer el archivo'); terminar([]); };
                 reader.readAsDataURL(file);
             } else {
-                callback([]);
+                terminar([]);
             }
         }
 
@@ -1282,6 +1300,29 @@
                 }
                 savePDFPages(pages);
             });
+        }
+
+        // Firestore no acepta documentos de más de 1 MB. En vez de fallar callado,
+        // se guardan las páginas que entren y se avisa cuáles quedaron afuera.
+        function recortarPaginasAlLimite(pages, nombre) {
+            var limite = 900000, total = 0, salen = [];
+            for (var i = 0; i < pages.length; i++) {
+                if (total + pages[i].length > limite) break;
+                total += pages[i].length;
+                salen.push(pages[i]);
+            }
+            if (salen.length < pages.length) {
+                if (!salen.length) {
+                    avisarDocNoGuardado(nombre, 'la primera página sola ya supera el límite de la base');
+                } else {
+                    alert('⚠️ El documento de "' + (nombre || 'el candidato') + '" era muy pesado.\n\nSe guardaron ' + salen.length + ' de ' + pages.length + ' páginas. Si necesitás el resto, subí un PDF más liviano desde la pestaña 🖼️ Documento.');
+                }
+            }
+            return salen;
+        }
+
+        function avisarDocNoGuardado(nombre, motivo) {
+            alert('⚠️ El candidato "' + (nombre || '') + '" se guardó, pero su documento no: ' + (motivo || 'error desconocido') + '.\n\nPodés adjuntarlo después desde la pestaña 🖼️ Documento.');
         }
 
         function savePDFPages(pages) {
@@ -1578,9 +1619,8 @@
             mostrarOverlay(true);
             textoOverlay('🤖 Procesando CV con IA...', '');
             try {
-                await analizarTextoDeCV(cvText, pendingUploadFile);
+                await analizarTextoDeCV(cvText, null);
                 document.getElementById('cvTextInput').value = '';
-                pendingUploadFile = null;
                 showSection('candidates');
             } catch(e) { console.error(e); alert('Error: '+e.message); }
             finally { mostrarOverlay(false); }
@@ -1608,16 +1648,18 @@
                 saveData();
 
                 // Si vino de un archivo, se guarda también el documento original
-                if (archivo && (archivo.type === 'application/pdf' || archivo.type.indexOf('image/') === 0)) {
+                if (archivo && tipoDeArchivo(archivo) !== 'texto') {
                     var targetCandidateId = candidate.id;
                     convertFileToPages(archivo, function(pages) {
                         if (pages && pages.length > 0) {
                             var targetCand = candidates.find(function(x){ return x.id === targetCandidateId; });
                             if (targetCand) {
+                                pages = recortarPaginasAlLimite(pages, targetCand.name);
+                                if (!pages.length) return;
                                 targetCand.cvPages = pages;
                                 if (window._fbReady) {
                                     window._fbSetDoc(window._fbDoc(window._db, 'candidates', String(targetCandidateId)), targetCand)
-                                        .catch(function(e){ console.error('auto-save doc error', e); });
+                                        .catch(function(e){ console.error('auto-save doc error', e); avisarDocNoGuardado(targetCand.name, e.message); });
                                 }
                             }
                         }
@@ -1771,6 +1813,7 @@
         var colaEnCurso = false;
         var colaTotal = 0;
         var colaHechos = 0;
+        var colaFallados = 0;
         var temporizadorEspera = null;
 
         function mostrarOverlay(visible) {
@@ -1808,6 +1851,19 @@
             temporizadorEspera = setInterval(pintar, 1000);
         }
 
+        // Corta una espera que no termina nunca, para que un archivo roto no deje
+        // la página colgada con el cartel de "Procesando" puesto.
+        function conLimiteDeTiempo(promesa, ms, mensaje) {
+            return new Promise(function(resolver, rechazar) {
+                var cortado = false;
+                var reloj = setTimeout(function(){ cortado = true; rechazar(new Error(mensaje)); }, ms);
+                Promise.resolve(promesa).then(
+                    function(v){ if (!cortado) { clearTimeout(reloj); resolver(v); } },
+                    function(e){ if (!cortado) { clearTimeout(reloj); rechazar(e); } }
+                );
+            });
+        }
+
         function encolarArchivos(archivos) {
             if (!archivos || !archivos.length) return;
             for (var i = 0; i < archivos.length; i++) colaCV.push(archivos[i]);
@@ -1819,11 +1875,14 @@
             if (!colaCV.length) {
                 colaEnCurso = false;
                 mostrarOverlay(false);
-                var hechos = colaHechos;
-                colaHechos = 0; colaTotal = 0;
+                var hechos = colaHechos, fallados = colaFallados;
+                colaHechos = 0; colaTotal = 0; colaFallados = 0;
                 if (hechos > 0) {
-                    alert('✅ Listo: ' + hechos + (hechos === 1 ? ' CV cargado.' : ' CVs cargados.'));
+                    alert('✅ Listo: ' + hechos + (hechos === 1 ? ' CV cargado.' : ' CVs cargados.')
+                        + (fallados ? '\n⚠️ ' + fallados + (fallados === 1 ? ' no se pudo cargar.' : ' no se pudieron cargar.') : ''));
                     showSection('candidates');
+                } else if (fallados > 0) {
+                    alert('❌ No se pudo cargar ningún CV (' + fallados + (fallados === 1 ? ' archivo' : ' archivos') + ').\n\nProbá con el botón 🩺 Diagnóstico del menú para ver qué está fallando.');
                 }
                 return;
             }
@@ -1832,20 +1891,30 @@
             mostrarOverlay(true);
             textoOverlay('🤖 Procesando CV con IA...', colaTotal > 1 ? 'CV ' + (colaHechos + 1) + ' de ' + colaTotal + ' · ' + archivo.name : archivo.name);
 
-            leerTextoDelArchivo(archivo)
+            conLimiteDeTiempo(leerTextoDelArchivo(archivo), 180000, 'La lectura del archivo tardó demasiado. Puede estar dañado o ser muy grande.')
                 .then(function(texto) {
                     if (!texto || !texto.trim()) throw new Error('No se pudo leer texto del archivo');
                     return analizarTextoDeCV(texto, archivo);
                 })
                 .then(function() { colaHechos++; })
                 .catch(function(e) {
+                    colaFallados++;
                     console.error(e);
-                    alert('No se pudo cargar "' + archivo.name + '": ' + e.message + '\n\nSigo con los que quedan.');
+                    // Nada de acá puede tirar error: si tira, la cola se traba
+                    // y los archivos siguientes no se procesan nunca más.
+                    try {
+                        var msg = (e && e.message) ? e.message : String(e);
+                        alert('No se pudo cargar "' + (archivo && archivo.name || 'el archivo') + '": ' + msg + '\n\nSigo con los que quedan.');
+                    } catch (err) { console.error('error al avisar', err); }
                 })
-                .then(function() { ocultarEspera(); procesarCola(); });
+                .then(seguirConLaCola, seguirConLaCola);
+
+            function seguirConLaCola() {
+                try { ocultarEspera(); } catch (e) { console.error(e); }
+                procesarCola();
+            }
         }
 
-        var pendingUploadFile = null; // stores the file to convert after analysis
 
         // Modelos de Groq con visión (se prueban en orden por si alguno cambia de nombre)
 
@@ -1925,9 +1994,12 @@
                         throw new Error('Groq frenó la cuenta por mandar muchos CVs seguidos (es el límite del plan gratuito).\n\nEsperá un minuto y probá de nuevo.');
                     }
                     if (data.error) {
-                        if (esErrorDeModelo(data) && intento < modelos.length - 1) { intento++; return llamar(); }
-                        // Último recurso: leerla acá mismo con el OCR del navegador
-                        return extraerTextoConOCR(dataURL);
+                        if (esErrorDeModelo(data)) {
+                            if (intento < modelos.length - 1) { intento++; return llamar(); }
+                            // Ya no queda ningún modelo que lea imágenes: lo hace el navegador
+                            return extraerTextoConOCR(dataURL);
+                        }
+                        throw new Error(data.error.message || 'La IA no pudo leer la imagen');
                     }
                     if (!data.choices || !data.choices[0] || !data.choices[0].message) throw new Error('Respuesta inesperada de la IA');
                     return data.choices[0].message.content;
@@ -1936,16 +2008,28 @@
             });
         }
 
+        // Decide qué es el archivo mirando el tipo que informa el navegador Y la
+        // extensión del nombre. Es la única fuente de verdad en toda la página.
+        function tipoDeArchivo(file) {
+            var mime = (file && file.type || '').toLowerCase();
+            var ext = (file && file.name || '').toLowerCase().split('.').pop();
+            if (mime === 'application/pdf' || ext === 'pdf') return 'pdf';
+            if (mime.indexOf('image/') === 0 || ['jpg','jpeg','png','webp','gif','bmp','heic','heif'].indexOf(ext) !== -1) return 'imagen';
+            return 'texto';
+        }
+
         // Saca el texto de un PDF, una imagen o un .txt. No toca la pantalla:
         // así sirve tanto para la carga de a uno como para la cola.
         async function leerTextoDelArchivo(file) {
             if (!file) return '';
-            if (file.type.startsWith('image/') && !requireGroqKey()) throw new Error('Falta la API Key para leer imágenes');
+            var clase = tipoDeArchivo(file);
             {
                 let text = '';
-                if (file.type === 'application/pdf') {
+                if (clase === 'pdf') {
                     const ab = await file.arrayBuffer();
-                    const pdf = await pdfjsLib.getDocument({data:ab}).promise;
+                    const pdf = await conLimiteDeTiempo(
+                        pdfjsLib.getDocument({ data: ab }).promise, 45000,
+                        'No se pudo abrir el PDF: puede estar dañado o protegido con contraseña.');
                     for(let i=1;i<=pdf.numPages;i++){ const pg=await pdf.getPage(i); const ct=await pg.getTextContent(); text+=ct.items.map(x=>x.str).join(' ')+'\n'; }
                     if (text.trim().length < 40) {
                         // PDF escaneado (sin texto seleccionable): leerlo como imagen con la IA
@@ -1957,10 +2041,13 @@
                             text += await extraerTextoDeImagen(pages[p]) + '\n';
                         }
                     }
-                } else if (file.type.startsWith('image/')) {
+                } else if (clase === 'imagen') {
                     const dataURL = await archivoImagenADataURL(file, 1400);
                     text = await extraerTextoDeImagen(dataURL);
-                } else text = await file.text();
+                } else {
+                    text = await file.text();
+                    if (/^\s*%PDF-/.test(text)) throw new Error('El archivo es un PDF pero el navegador no lo reconoció. Volvé a guardarlo como PDF o sacale una foto.');
+                }
                 return text;
             }
         }
