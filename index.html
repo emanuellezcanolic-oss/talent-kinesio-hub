@@ -1825,16 +1825,18 @@
         function entrar() {
             var btn = document.getElementById('loginBtn');
             if (btn) { btn.disabled = true; btn.innerText = 'Abriendo Google...'; }
-            if (!window._entrar) { avisarAuthNoActivado(); return; }
+            if (!window._entrar) { avisarAuthNoActivado(); window._authRoto = 'sin-modulo'; entrarSinLogin('sin-modulo'); return; }
             window._entrar()
                 .catch(function(e) {
                     var c = e && e.code || '';
                     if (c === 'auth/popup-closed-by-user' || c === 'auth/cancelled-popup-request') {
                         // cerró la ventana a propósito: no es un error
-                    } else if (c === 'auth/operation-not-allowed' || c === 'auth/configuration-not-found') {
-                        avisarAuthNoActivado();
-                    } else if (c === 'auth/unauthorized-domain') {
-                        document.getElementById('loginMotivo').innerHTML = '⚠️ Falta autorizar este dominio en Firebase → Authentication → Settings → Authorized domains.';
+                    } else if (c === 'auth/operation-not-allowed' || c === 'auth/configuration-not-found' || c === 'auth/unauthorized-domain') {
+                        // El ingreso con Google no está terminado de configurar en Firebase. Dejar afuera al equipo de
+                        // su propia herramienta por eso es peor que la base abierta: se entra igual, con el cartel rojo
+                        // que avisa qué falta tocar. Es el mismo camino que cuando Auth no está activado.
+                        window._authRoto = c;
+                        entrarSinLogin(c);
                     } else {
                         document.getElementById('loginMotivo').innerHTML = '⚠️ No se pudo entrar: ' + escapeHtml(e.message || c);
                     }
@@ -1863,9 +1865,7 @@
             } else if (window._authRoto) {
                 // Auth todavía no está activado en el proyecto: se avisa y se
                 // deja entrar igual, para no dejar al equipo sin la herramienta.
-                ocultarLogin();
-                mostrarBannerSinProteccion();
-                if (!window._fbReady) arrancarSinSesion();
+                entrarSinLogin(window._authRoto);
             } else {
                 mostrarLogin('');
             }
@@ -1878,14 +1878,30 @@
             }
         };
 
-        function mostrarBannerSinProteccion() {
-            if (document.getElementById('bannerAbierto')) return;
-            var d = document.createElement('div');
-            d.id = 'bannerAbierto';
-            d.className = 'banner-abierto';
-            d.innerHTML = '⚠️ <b>La base está abierta:</b> cualquiera con el link puede ver los CVs. '
-                + '<a href="https://console.firebase.google.com/project/talent-kinesio/authentication/providers" target="_blank" rel="noopener">Activar el ingreso con Google</a> para cerrarla.';
-            document.body.appendChild(d);
+        function mostrarBannerSinProteccion(codigo) {
+            var d = document.getElementById('bannerAbierto');
+            if (!d) {
+                d = document.createElement('div');
+                d.id = 'bannerAbierto';
+                d.className = 'banner-abierto';
+                document.body.appendChild(d);
+            }
+            if (codigo === 'auth/unauthorized-domain') {
+                d.innerHTML = '⚠️ <b>La base está abierta:</b> cualquiera con el link puede ver los CVs. '
+                    + 'Falta autorizar <b>emanuellezcanolic-oss.github.io</b> en '
+                    + '<a href="https://console.firebase.google.com/project/talent-kinesio/authentication/settings" target="_blank" rel="noopener">Firebase → Authentication → Settings → Authorized domains</a>. '
+                    + 'Mientras tanto podés seguir usando la página.';
+            } else {
+                d.innerHTML = '⚠️ <b>La base está abierta:</b> cualquiera con el link puede ver los CVs. '
+                    + '<a href="https://console.firebase.google.com/project/talent-kinesio/authentication/providers" target="_blank" rel="noopener">Activar el ingreso con Google</a> para cerrarla.';
+            }
+        }
+
+        // Se entra sin sesión y se avisa qué falta: el equipo no se queda sin la herramienta por un paso de consola
+        function entrarSinLogin(codigo) {
+            ocultarLogin();
+            mostrarBannerSinProteccion(codigo);
+            if (!window._fbReady) arrancarSinSesion();
         }
 
         // Camino de compatibilidad mientras Auth no esté activado
