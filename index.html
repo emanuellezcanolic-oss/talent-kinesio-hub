@@ -361,6 +361,7 @@
         <div class="nav-item" onclick="showSection('analytics')">📈 Analytics</div>
         <div class="nav-item" onclick="configurarApiKey()">🔑 API Key</div>
         <div class="nav-item" onclick="showSection('diagnostico')">🩺 Diagnóstico</div>
+        <div class="nav-item" onclick="bajarCandidatos()">📥 Bajar los candidatos</div>
         <div class="usuario-box" id="usuarioBox"></div>
     </div>
     <div class="main-content">
@@ -633,6 +634,51 @@
 
         // ── RUBROS FIJOS: toda especialidad se clasifica en una de estas categorías ──
         var ESPECIALIDADES = ['Kinesiólogo', 'Entrenador', 'Nutricionista', 'Recepcionista', 'Otro'];
+
+        // Baja todos los candidatos a un archivo para traerlos a PulsoMOVE (pestaña Talentos). Se hace desde acá,
+        // donde la sesión ya está abierta, así funciona esté como esté la base.
+        function bajarCandidatos() {
+            if (!candidates.length) { alert('Todavía no hay candidatos cargados.'); return; }
+            // La fecha vieja es un texto del navegador ("2/12/2026, 15:30"): se pasa a año-mes-día, y si no se entiende se deja vacía
+            function aIso(txt) {
+                var m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(String(txt || '').trim());
+                if (!m) return '';
+                return m[3] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0');
+            }
+            var lista = candidates.map(function (c) {
+                var skills = (c.hardSkills || []).concat(c.softSkills || []).concat(c.technologies || []).filter(Boolean);
+                return {
+                    nombre: c.name || '',
+                    especialidad: normalizarEspecialidad(c.specialty),
+                    titulo: c.tituloOriginal || '',
+                    sede: sedeDe(c),
+                    localidad: c.location || '',
+                    disponible: c.availability || '',
+                    etapa: c.status || 'pendiente',
+                    puntaje: c.score || 0,
+                    cv_texto: c.rawCV || '',
+                    video_url: c.videoUrl || '',
+                    fecha: aIso(c.date),
+                    notas: c.personalInfo || '',
+                    analisis: skills.length || c.experience ? { habilidades: skills, experiencia_anios: c.experience || 0 } : null,
+                    entrevista: c.interviewScores ? { respuestas: c.interviewScores, nota: c.interviewAIResult || '' } : null
+                };
+            });
+            var sinApellido = lista.filter(function (x) { return String(x.nombre).trim().split(/\s+/).filter(Boolean).length < 2; });
+            var blob = new Blob([JSON.stringify(lista, null, 1)], { type: 'application/json' });
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'candidatos-move.json';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+            alert('Se bajaron ' + lista.length + ' candidatos al archivo candidatos-move.json.\n\n'
+                + (sinApellido.length ? sinApellido.length + ' no tienen nombre y apellido, así que PulsoMOVE los va a dejar afuera:\n'
+                    + sinApellido.slice(0, 8).map(function (x) { return '· ' + (x.nombre || '(sin nombre)'); }).join('\n')
+                    + (sinApellido.length > 8 ? '\n· y ' + (sinApellido.length - 8) + ' más' : '') + '\n\n' : '')
+                + 'Ahora entrá a PulsoMOVE, pestaña Talentos, abrí «Traer los candidatos de la app vieja» y elegí ese archivo.');
+        }
 
         function normalizarEspecialidad(valor) {
             var v = (valor || '').toLowerCase();
