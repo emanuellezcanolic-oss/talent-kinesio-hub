@@ -640,56 +640,9 @@
 
         // Baja todos los candidatos a un archivo para traerlos a PulsoMOVE (pestaña Talentos). Se hace desde acá,
         // donde la sesión ya está abierta, así funciona esté como esté la base.
-        // El documento escaneado (cvPages) son imágenes pesadas que una planilla no aguanta: cada página se sube a
-        // Cloudinary y en el archivo van solo los links.
-        var bajandoCandidatos = false;
-        var paginasSubidas = {};   // id + posición + tamaño → link: si se vuelve a tocar el botón, no se sube dos veces lo mismo
-
-        function subirPaginaDelDocumento(dataUrl) {
-            // clave = hash de TODO el contenido: dos páginas distintas no pueden compartir link por casualidad
-            var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
-            for (var k = 0; k < dataUrl.length; k++) {
-                var ch = dataUrl.charCodeAt(k);
-                h1 = Math.imul(h1 ^ ch, 2654435761);
-                h2 = Math.imul(h2 ^ ch, 1597334677);
-            }
-            var clave = dataUrl.length + ':' + (h1 >>> 0).toString(16) + (h2 >>> 0).toString(16);
-            if (paginasSubidas[clave]) return Promise.resolve(paginasSubidas[clave]);
-            function intento() {
-                var fd = new FormData();
-                fd.append('file', dataUrl);
-                fd.append('upload_preset', CLOUDINARY.uploadPreset);
-                return conLimiteDeTiempo(
-                    fetch('https://api.cloudinary.com/v1_1/' + CLOUDINARY.cloudName + '/image/upload', { method: 'POST', body: fd })
-                        .then(function (r) { return r.json(); }),
-                    90000, 'La subida tardó demasiado')
-                    .then(function (d) {
-                        if (!d || !d.secure_url) throw new Error((d && d.error && d.error.message) || 'Cloudinary no aceptó la página');
-                        return d.secure_url;
-                    });
-            }
-            // un solo reintento: una página que falla dos veces seguidas casi siempre es un problema de verdad
-            return intento().catch(function () { return intento(); }).then(function (url) {
-                paginasSubidas[clave] = url;
-                return url;
-            });
-        }
-
-        function progresoDeBajada(texto) {
-            var d = document.getElementById('bajadaProgreso');
-            if (!texto) { if (d) d.remove(); return; }
-            if (!d) {
-                d = document.createElement('div');
-                d.id = 'bajadaProgreso';
-                d.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;';
-                d.innerHTML = '<div style="background:#fff;border-radius:16px;padding:28px 34px;max-width:420px;text-align:center;font:600 16px/1.5 sans-serif;color:#1f2937;"></div>';
-                document.body.appendChild(d);
-            }
-            d.firstChild.innerHTML = texto;
-        }
-
-        async function bajarCandidatos() {
-            if (bajandoCandidatos) return;
+        // El documento escaneado (cvPages) va adentro del mismo archivo, como imágenes: PulsoMOVE las sube a su carpeta
+        // privada de Drive. No pasa por ningún servicio de afuera, y los CV no quedan en links públicos.
+        function bajarCandidatos() {
             if (!candidates.length) { alert('Todavía no hay candidatos cargados.'); return; }
             // La fecha vieja es un texto del navegador ("2/12/2026, 15:30"): se pasa a año-mes-día, y si no se entiende se deja vacía
             function aIso(txt) {
@@ -697,93 +650,47 @@
                 if (!m) return '';
                 return m[3] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0');
             }
-            var conDocumento = candidates.filter(function (c) { return c.cvPages && c.cvPages.length; });
-            var totalPaginas = conDocumento.reduce(function (n, c) { return n + c.cvPages.length; }, 0);
-            if (totalPaginas && !subidaLista()) {
-                if (!confirm('Hay ' + conDocumento.length + ' candidatos con el documento del CV guardado, pero la subida a Cloudinary no está configurada, '
-                    + 'así que el documento no se puede llevar.\n\n¿Bajar igual el resto de los datos?')) return;
-                totalPaginas = 0;
-            }
-
-            bajandoCandidatos = true;
-            var fallidos = [];      // candidatos a los que no se les pudo subir alguna página
-            var linksDe = {};       // id → links de sus páginas, en orden
-            try {
-                if (totalPaginas) {
-                    var hechas = 0;
-                    var tareas = [];
-                    conDocumento.forEach(function (c) {
-                        c.cvPages.forEach(function (src, i) { tareas.push({ c: c, i: i, src: src }); });
-                    });
-                    progresoDeBajada('📤 Subiendo los documentos…<br><span style="font-weight:400;">0 de ' + totalPaginas + ' páginas</span><br><small style="font-weight:400;color:#6b7280;">No cierres esta pestaña.</small>');
-                    var turno = 0;
-                    // cuatro subidas a la vez: tarda mucho menos que de a una y no satura la conexión
-                    await Promise.all([0, 1, 2, 3].map(async function () {
-                        while (turno < tareas.length) {
-                            var t = tareas[turno++];
-                            try {
-                                var url = await subirPaginaDelDocumento(t.src);
-                                (linksDe[t.c.id] = linksDe[t.c.id] || [])[t.i] = url;
-                            } catch (e) {
-                                console.error('No se pudo subir una página de ' + t.c.name + ':', e);
-                                if (fallidos.indexOf(t.c) < 0) fallidos.push(t.c);
-                            }
-                            hechas++;
-                            progresoDeBajada('📤 Subiendo los documentos…<br><span style="font-weight:400;">' + hechas + ' de ' + totalPaginas + ' páginas</span><br><small style="font-weight:400;color:#6b7280;">No cierres esta pestaña.</small>');
-                        }
-                    }));
-                }
-
-                var lista = candidates.map(function (c) {
-                    var skills = (c.hardSkills || []).concat(c.softSkills || []).concat(c.technologies || []).filter(Boolean);
-                    // Un documento a medias confunde más que ayuda, y si se manda incompleto después no se puede completar:
-                    // si falló alguna página, el candidato va sin documento y se vuelve a intentar con otra bajada.
-                    var paginas = fallidos.indexOf(c) >= 0 ? [] : (linksDe[c.id] || []).filter(Boolean);
-                    return {
-                        nombre: c.name || '',
-                        especialidad: normalizarEspecialidad(c.specialty),
-                        titulo: c.tituloOriginal || '',
-                        sede: sedeDe(c),
-                        localidad: c.location || '',
-                        disponible: c.availability || '',
-                        etapa: c.status || 'pendiente',
-                        puntaje: c.score || 0,
-                        cv_texto: c.rawCV || '',
-                        cv_paginas: paginas,
-                        video_url: c.videoUrl || '',
-                        fecha: aIso(c.date),
-                        notas: c.personalInfo || '',
-                        analisis: skills.length || c.experience ? { habilidades: skills, experiencia_anios: c.experience || 0 } : null,
-                        entrevista: c.interviewScores ? { respuestas: c.interviewScores, nota: c.interviewAIResult || '' } : null
-                    };
-                });
-                var sinApellido = lista.filter(function (x) { return String(x.nombre).trim().split(/\s+/).filter(Boolean).length < 2; });
-                var llevaDoc = lista.filter(function (x) { return x.cv_paginas.length; });
-                var nPag = 0;
-                var blob = new Blob([JSON.stringify(lista, null, 1)], { type: 'application/json' });
-                var a = document.createElement('a');
-                a.href = URL.createObjectURL(blob);
-                a.download = 'candidatos-move.json';
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-                setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
-                progresoDeBajada('');
-                alert('Se bajaron ' + lista.length + ' candidatos al archivo candidatos-move.json.\n\n'
-                    + '📄 ' + llevaDoc.length + (llevaDoc.length === 1 ? ' candidato lleva' : ' candidatos llevan') + ' el documento original del CV ('
-                        + (nPag = llevaDoc.reduce(function (n, x) { return n + x.cv_paginas.length; }, 0)) + (nPag === 1 ? ' página' : ' páginas') + ').\n\n'
-                    + (fallidos.length ? '⚠️ ' + (fallidos.length === 1 ? 'A 1 no se le pudo subir el documento, así que va sin él' : 'A ' + fallidos.length + ' no se les pudo subir el documento, así que van sin él') + ':\n'
-                        + fallidos.slice(0, 8).map(function (c) { return '· ' + (c.name || '(sin nombre)'); }).join('\n')
-                        + (fallidos.length > 8 ? '\n· y ' + (fallidos.length - 8) + ' más' : '')
-                        + '\nTocá «Bajar los candidatos» de nuevo para reintentar solo esos; los que ya subieron no se repiten.\n\n' : '')
-                    + (sinApellido.length ? (sinApellido.length === 1 ? '1 no tiene nombre y apellido, así que PulsoMOVE lo va a dejar afuera' : sinApellido.length + ' no tienen nombre y apellido, así que PulsoMOVE los va a dejar afuera') + ':\n'
-                        + sinApellido.slice(0, 8).map(function (x) { return '· ' + (x.nombre || '(sin nombre)'); }).join('\n')
-                        + (sinApellido.length > 8 ? '\n· y ' + (sinApellido.length - 8) + ' más' : '') + '\n\n' : '')
-                    + 'Ahora entrá a PulsoMOVE, pestaña Talentos, abrí «Traer los candidatos de la app vieja» y elegí ese archivo.');
-            } finally {
-                progresoDeBajada('');
-                bajandoCandidatos = false;
-            }
+            var paginasTotal = 0, conDocumento = 0;
+            var lista = candidates.map(function (c) {
+                var skills = (c.hardSkills || []).concat(c.softSkills || []).concat(c.technologies || []).filter(Boolean);
+                // solo imágenes: es lo único que PulsoMOVE acepta como página de un documento
+                var paginas = (c.cvPages || []).filter(function (src) { return typeof src === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(src); });
+                if (paginas.length) { conDocumento++; paginasTotal += paginas.length; }
+                return {
+                    nombre: c.name || '',
+                    especialidad: normalizarEspecialidad(c.specialty),
+                    titulo: c.tituloOriginal || '',
+                    sede: sedeDe(c),
+                    localidad: c.location || '',
+                    disponible: c.availability || '',
+                    etapa: c.status || 'pendiente',
+                    puntaje: c.score || 0,
+                    cv_texto: c.rawCV || '',
+                    cv_paginas_datos: paginas,
+                    video_url: c.videoUrl || '',
+                    fecha: aIso(c.date),
+                    notas: c.personalInfo || '',
+                    analisis: skills.length || c.experience ? { habilidades: skills, experiencia_anios: c.experience || 0 } : null,
+                    entrevista: c.interviewScores ? { respuestas: c.interviewScores, nota: c.interviewAIResult || '' } : null
+                };
+            });
+            var sinApellido = lista.filter(function (x) { return String(x.nombre).trim().split(/\s+/).filter(Boolean).length < 2; });
+            var blob = new Blob([JSON.stringify(lista, null, 1)], { type: 'application/json' });
+            var mb = Math.max(0.1, Math.round(blob.size / 104857.6) / 10);
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'candidatos-move.json';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+            alert('Se bajaron ' + lista.length + ' candidatos al archivo candidatos-move.json (' + mb + ' MB).\n\n'
+                + '📄 ' + conDocumento + (conDocumento === 1 ? ' candidato lleva' : ' candidatos llevan') + ' el documento original del CV ('
+                + paginasTotal + (paginasTotal === 1 ? ' página' : ' páginas') + ').\n\n'
+                + (sinApellido.length ? (sinApellido.length === 1 ? '1 no tiene nombre y apellido, así que PulsoMOVE lo va a dejar afuera' : sinApellido.length + ' no tienen nombre y apellido, así que PulsoMOVE los va a dejar afuera') + ':\n'
+                    + sinApellido.slice(0, 8).map(function (x) { return '· ' + (x.nombre || '(sin nombre)'); }).join('\n')
+                    + (sinApellido.length > 8 ? '\n· y ' + (sinApellido.length - 8) + ' más' : '') + '\n\n' : '')
+                + 'Ahora entrá a PulsoMOVE, pestaña Talentos, abrí «Traer los candidatos de la app vieja» y elegí ese archivo.');
         }
 
         function normalizarEspecialidad(valor) {
