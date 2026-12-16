@@ -2050,6 +2050,29 @@
                 candidates.length + ' candidatos · ' + sinNombre + ' sin nombre reconocido · ' + sinCV + ' sin texto de CV',
                 (sinNombre || sinCV) ? 'Los que están incompletos conviene volver a cargarlos.' : '');
 
+            // Qué hay guardado de cada candidato. Sirve para contestar «¿dónde está el CV original?» sin adivinar:
+            // el documento escaneado y la lectura con IA son dos cosas distintas y se pierden por motivos distintos.
+            var conDoc = candidates.filter(function(c){ return c.cvPages && c.cvPages.length; });
+            var conTexto = candidates.filter(function(c){ return c.rawCV; });
+            var conLectura = candidates.filter(function(c){ return c.cvParsedHTML; });
+            var conVideo = candidates.filter(function(c){ return c.videoUrl; });
+            var sinDoc = candidates.filter(function(c){ return !(c.cvPages && c.cvPages.length); });
+            diagPaso('🖼️ Documento original (el CV escaneado)',
+                conDoc.length ? (sinDoc.length ? 'aviso' : 'ok') : (candidates.length ? 'error' : 'aviso'),
+                conDoc.length + ' de ' + candidates.length + ' candidatos tienen el documento guardado',
+                sinDoc.length
+                    ? 'Sin documento: ' + sinDoc.slice(0, 10).map(function(c){ return c.name || '(sin nombre)'; }).join(', ')
+                      + (sinDoc.length > 10 ? ' y ' + (sinDoc.length - 10) + ' más' : '')
+                      + '. El documento se guarda adentro de la ficha del candidato y la base acepta hasta 900 KB por ficha, '
+                      + 'así que un PDF pesado no entra. Se puede volver a subir desde la pestaña 🖼️ Documento del candidato.'
+                    : '');
+            diagPaso('📄 Texto y lectura del CV',
+                conTexto.length === candidates.length ? 'ok' : 'aviso',
+                conTexto.length + ' con texto del CV · ' + conLectura.length + ' con la lectura de la IA ya hecha · ' + conVideo.length + ' con video',
+                conTexto.length < candidates.length
+                    ? 'El texto es lo que lee la IA para armar el CV Estructurado. Sin texto, esa pestaña no puede mostrar nada.'
+                    : '');
+
             if (btn) { btn.disabled = false; btn.innerText = '🔍 Revisar de nuevo'; }
         }
 
