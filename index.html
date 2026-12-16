@@ -309,6 +309,9 @@
         });
       }
 
+      // Se expone para poder empezar a escuchar la base también cuando no hay sesión (ingreso con Google sin configurar)
+      window._escuchar = escucharCandidatos;
+
       window._entrar = function() {
         const prov = new GoogleAuthProvider();
         prov.setCustomParameters({ prompt: 'select_account' });
@@ -1873,9 +1876,14 @@
 
         window._errorDeBase = function(err) {
             var c = err && err.code || '';
-            if (c === 'permission-denied') {
-                mostrarLogin('⛔ Tu cuenta <b>' + escapeHtml((usuarioActual && usuarioActual.email) || '') + '</b> no tiene permiso para ver esta base.<br>Pedile a quien la administra que agregue tu correo.');
+            if (c !== 'permission-denied') return;
+            if (window._authRoto) {
+                // La base está cerrada y el ingreso con Google no está configurado: no hay con qué entrar,
+                // así que mostrar la pantalla de ingreso solo lo deja mirando un botón que no funciona.
+                mostrarBannerSinProteccion('permiso-sin-login');
+                return;
             }
+            mostrarLogin('⛔ Tu cuenta <b>' + escapeHtml((usuarioActual && usuarioActual.email) || '') + '</b> no tiene permiso para ver esta base.<br>Pedile a quien la administra que agregue tu correo.');
         };
 
         function mostrarBannerSinProteccion(codigo) {
@@ -1886,7 +1894,12 @@
                 d.className = 'banner-abierto';
                 document.body.appendChild(d);
             }
-            if (codigo === 'auth/unauthorized-domain') {
+            if (codigo === 'permiso-sin-login') {
+                d.innerHTML = '⛔ <b>No se pueden leer los candidatos.</b> La base está cerrada y el ingreso con Google todavía no está configurado, '
+                    + 'así que no hay con qué identificarse. Autorizá <b>emanuellezcanolic-oss.github.io</b> en '
+                    + '<a href="https://console.firebase.google.com/project/talent-kinesio/authentication/settings" target="_blank" rel="noopener">Firebase → Authentication → Settings → Authorized domains</a> '
+                    + 'y recargá la página.';
+            } else if (codigo === 'auth/unauthorized-domain') {
                 d.innerHTML = '⚠️ <b>La base está abierta:</b> cualquiera con el link puede ver los CVs. '
                     + 'Falta autorizar <b>emanuellezcanolic-oss.github.io</b> en '
                     + '<a href="https://console.firebase.google.com/project/talent-kinesio/authentication/settings" target="_blank" rel="noopener">Firebase → Authentication → Settings → Authorized domains</a>. '
@@ -1904,12 +1917,14 @@
             if (!window._fbReady) arrancarSinSesion();
         }
 
-        // Camino de compatibilidad mientras Auth no esté activado
+        // Camino de compatibilidad mientras Auth no esté activado.
+        // Lo importante es abrir la conexión con la base: antes solo se abría al entrar con Google, así que
+        // por acá la Biblioteca de Talentos quedaba vacía para siempre. _fbReady lo pone la propia conexión
+        // cuando llegan los datos; ponerlo a mano hacía que se intentara guardar sin estar escuchando.
         function arrancarSinSesion() {
-            if (window._db && !window._fbReady) {
-                window._fbReady = true;
-                loadData();
-            }
+            if (!window._db) return;
+            if (window._escuchar) window._escuchar();
+            loadData();
         }
 
         // ── DIAGNÓSTICO ──
